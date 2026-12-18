@@ -774,3 +774,111 @@ p_coinf_perm <- coinf_perm_results %>%
 figS2 <- (p_coinf_stage | p_coinf_perm) + plot_annotation(tag_levels = "A") + plot_layout(widths = c(1.3, 1.3))
 figS2
 #ggsave("Figure_S2_coinfection.tiff", figS2, width = 12, height = 5, units = "in", compression = "lzw", dpi = 600)
+
+
+# =====================================================================
+# 6. ESM Tables S11 and S12
+# ---------------------------------------------------------------------
+# Append this to Hartmann_BioLetters_analysis.R, AFTER section 5, so that
+# bd_prev_final, rv_prev_final, bdL_final, rvL_final, m_h1, m_h2, m_shared
+# and m_full already exist. Writes two CSVs and, if flextable and officer
+# are installed, one Word file per table.
+#
+# Table S11: does adding a wetland random intercept change any conclusion?
+# Table S12: harmonic order, and pathogen-specific vs shared seasonal cycle.
+# =====================================================================
+
+# ---- Table S11: random-effects structure -----------------------------
+s11_models <- list(
+  "Bd infection probability" = list(pub = bd_prev_final, dat = bd_prev_dat),
+  "Rv infection probability" = list(pub = rv_prev_final, dat = rv_prev_dat),
+  "Bd load"                  = list(pub = bdL_final,     dat = bdL),
+  "Rv load"                  = list(pub = rvL_final,     dat = rvL)
+)
+
+pfmt <- function(p) ifelse(p < 0.001, formatC(p, format = "e", digits = 2), sprintf("%.3f", p))
+
+s11_term_labels <- c(species = "Host species", stage = "Metamorphic stage",
+                     avg_temp_z = "7-day mean temperature",
+                     precip_z = "7-day mean precipitation")
+
+s11_rows <- lapply(names(s11_models), function(nm) {
+  pub  <- s11_models[[nm]]$pub
+  site <- update(pub, . ~ . + (1 | site))
+  do.call(rbind, lapply(c("Survey event only (published)", "Wetland + survey event"), function(lab) {
+    m  <- if (lab == "Survey event only (published)") pub else site
+    a  <- car::Anova(m, type = 2)
+    vc <- glmmTMB::VarCorr(m)$cond
+    data.frame(
+      Model      = nm,
+      Structure  = lab,
+      Term       = s11_term_labels[rownames(a)],
+      chisq      = sprintf("%.2f", a$Chisq),
+      df         = a$Df,
+      P          = pfmt(a[[3]]),
+      var_wetland = if (is.null(vc$site)) "not fitted" else signif(as.numeric(vc$site[1]), 3),
+      var_survey  = signif(as.numeric(vc$survey_event[1]), 3),
+      row.names = NULL, check.names = FALSE
+    )
+  }))
+})
+s11 <- do.call(rbind, s11_rows)
+names(s11)[names(s11) == "chisq"]       <- "\u03c7\u00b2"
+names(s11)[names(s11) == "var_wetland"] <- "Wetland variance"
+names(s11)[names(s11) == "var_survey"]  <- "Survey-event variance"
+s11
+write.csv(s11, "Table_S11_random_effects.csv", row.names = FALSE, fileEncoding = "UTF-8")
+
+# ---- Table S12: seasonal model comparisons ---------------------------
+lrt <- function(small, big) {
+  a <- anova(small, big)
+  c(chisq = unname(a$Chisq[2]), df = unname(a$`Chi Df`[2]), p = unname(a$`Pr(>Chisq)`[2]))
+}
+h_lrt <- lrt(m_h1, m_h2)
+s_lrt <- lrt(m_shared, m_full)
+
+s12 <- data.frame(
+  Comparison = c("First-order harmonic (s1 + c1)",
+                 "Second-order harmonic (s1 + c1 + s2 + c2)",
+                 "Shared vs pathogen-specific seasonal cycle"),
+  `Model df` = c(attr(logLik(m_h1), "df"), attr(logLik(m_h2), "df"), NA),
+  AIC = c(sprintf("%.1f", AIC(m_h1)), sprintf("%.1f", AIC(m_h2)), NA),
+  `Likelihood-ratio test` = c(
+    "retained",
+    sprintf("\u0394AIC = %+.1f; \u03c7\u00b2 = %.2f, df = %d, P = %.3f",
+            AIC(m_h2) - AIC(m_h1), h_lrt["chisq"], as.integer(h_lrt["df"]), h_lrt["p"]),
+    sprintf("\u03c7\u00b2 = %.2f, df = %d, P = %s",
+            s_lrt["chisq"], as.integer(s_lrt["df"]),
+            pfmt(s_lrt["p"]))),
+  check.names = FALSE
+)
+s12
+write.csv(s12, "Table_S12_seasonal_model_comparison.csv", row.names = FALSE, fileEncoding = "UTF-8")
+
+# ---- Word versions (optional) ----------------------------------------
+if (requireNamespace("flextable", quietly = TRUE) && requireNamespace("officer", quietly = TRUE)) {
+  esm_ft <- function(x) {
+    flextable::flextable(x) |>
+      flextable::bold(part = "header") |>
+      flextable::font(fontname = "Times New Roman", part = "all") |>
+      flextable::fontsize(size = 10, part = "all") |>
+      flextable::padding(padding.top = 1, padding.bottom = 1, part = "all") |>
+      flextable::autofit()
+  }
+  cap11 <- paste("Table S11. Sensitivity of fixed-effect tests to the random-effects structure.",
+                 "Each model was fitted with survey event alone, as published, and with wetland",
+                 "added as a second random intercept. Variance components are on the latent scale;",
+                 "in the Bd load model the wetland variance is estimated at the boundary and the fit",
+                 "is singular, so the two structures give identical tests.")
+  cap12 <- paste("Table S12. Comparison of seasonal model structures for the joint Bd-Rv harmonic GLMM.",
+                 "A second-order (bimodal) harmonic did not improve fit, so the first-order model was",
+                 "retained. The shared-cycle comparison tests whether the two pathogens share one",
+                 "seasonal cycle.")
+  officer::read_docx() |>
+    officer::body_add_par(cap11) |>
+    flextable::body_add_flextable(esm_ft(s11)) |>
+    officer::body_add_par("") |>
+    officer::body_add_par(cap12) |>
+    flextable::body_add_flextable(esm_ft(s12)) |>
+    print(target = "Tables_S11-S12.docx")
+}
